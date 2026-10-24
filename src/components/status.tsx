@@ -70,7 +70,7 @@ const ACTOR_STYLE: Record<string, { icon?: LucideIcon; initials?: string; classN
   "agent.vendor": { icon: Handshake, className: "bg-primary text-primary-foreground" },
   "agent.budget": { icon: PiggyBank, className: "bg-primary text-primary-foreground" },
   "agent.policy": { icon: ScrollText, className: "bg-primary text-primary-foreground" },
-  "human.controller": { initials: "PN", className: "bg-zinc-200 text-zinc-700" },
+  "human.controller": { initials: "MP", className: "bg-zinc-200 text-zinc-700" },
   "system.orchestrator": { icon: Workflow, className: "bg-zinc-200 text-zinc-700" },
   "system.ingestion": { icon: Inbox, className: "bg-zinc-200 text-zinc-700" },
   "system.erp": { icon: Database, className: "bg-zinc-200 text-zinc-700" },

@@ -229,7 +229,11 @@ function Linked({ text, onTask }: { text: string; onTask: (id: string) => void }
 
 function Thread({ messages, pending, onTask }: { messages: ChatMessage[]; pending: boolean; onTask: (id: string) => void }) {
   const end = useRef<HTMLDivElement>(null);
+  const seen = useRef(messages.length);
   useEffect(() => {
+    // Follow new messages, but leave the scroll alone when a thread is first shown.
+    if (messages.length === seen.current && !pending) return;
+    seen.current = messages.length;
     end.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages.length, pending]);
   return (
@@ -328,9 +332,13 @@ export function Sidebar({
   /** Rendered instead of everything else when a seat on the ring is focused. */
   agentPanel?: ReactNode;
 }) {
-  const [chat, setChat] = useState<ChatMessage[]>([]);
+  // One thread per task, plus "" for general questions about the books.
+  const [threads, setThreads] = useState<Record<string, ChatMessage[]>>({});
   const [chatOpen, setChatOpen] = useState(false);
-  const [pending, setPending] = useState(false);
+  const [pendingKey, setPendingKey] = useState<string | null>(null);
+  const key = task ?? "";
+  const chat = threads[key] ?? [];
+  const pending = pendingKey === key;
   const scroller = useRef<HTMLDivElement>(null);
 
   const needs = items.filter((i) => groupOf(i) === "needs");
@@ -364,22 +372,24 @@ export function Sidebar({
   }, [task]);
 
   const ask = async (text: string) => {
+    const k = key;
+    const add = (m: ChatMessage) => setThreads((t) => ({ ...t, [k]: [...(t[k] ?? []), m] }));
     const next = [...chat, { role: "user" as const, content: text }];
-    setChat(next);
-    setChatOpen(true);
-    setPending(true);
+    add(next[next.length - 1]);
+    if (!task) setChatOpen(true);
+    setPendingKey(k);
     try {
       const res = await postJson<{ reply: string }>("/api/assistant", { messages: next, taskId: task });
-      setChat((c) => [...c, { role: "assistant", content: res.reply }]);
+      add({ role: "assistant", content: res.reply });
     } catch (e) {
-      setChat((c) => [...c, { role: "assistant", content: "Something went wrong: " + (e as Error).message }]);
+      add({ role: "assistant", content: "Something went wrong: " + (e as Error).message });
     } finally {
-      setPending(false);
+      setPendingKey((p) => (p === k ? null : p));
     }
   };
 
   const ready = w && w.item.id === task ? w : undefined;
-  const mode = agentPanel ? "agent" : chatOpen ? "chat" : task ? "task" : "home";
+  const mode = agentPanel ? "agent" : task ? "task" : chatOpen ? "chat" : "home";
 
   const btn = "grid size-7 place-items-center rounded-md text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 disabled:pointer-events-none disabled:opacity-30";
 
@@ -397,7 +407,7 @@ export function Sidebar({
                 className="flex h-7 items-center gap-1.5 rounded-md px-2 text-[12.5px] font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
               >
                 <ArrowLeft className="size-3.5" />
-                {mode === "chat" ? (task ? "Back to task" : "Tasks") : "All tasks"}
+                {mode === "chat" ? "Tasks" : "All tasks"}
               </button>
               {mode === "task" && index >= 0 ? (
                 <div className="ml-auto flex items-center gap-0.5">
@@ -416,7 +426,7 @@ export function Sidebar({
                 <button
                   type="button"
                   onClick={() => {
-                    setChat([]);
+                    setThreads((t) => ({ ...t, "": [] }));
                     setChatOpen(false);
                   }}
                   className="ml-auto flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
@@ -433,7 +443,24 @@ export function Sidebar({
             ) : mode === "chat" ? (
               <Thread messages={chat} pending={pending} onTask={(id) => { setChatOpen(false); onTask(id); }} />
             ) : ready ? (
-              <TaskView w={ready} onDecided={onDecided} />
+              <>
+                <TaskView w={ready} onDecided={onDecided} />
+                {chat.length || pending ? (
+                  <div className="mx-5 mt-2 border-t border-zinc-100">
+                    <div className="flex items-center justify-between pt-4 text-[11.5px] text-zinc-400">
+                      <span>Questions</span>
+                      {!pending ? (
+                        <button type="button" onClick={() => setThreads((t) => ({ ...t, [key]: [] }))} className="hover:text-zinc-900">
+                          Clear
+                        </button>
+                      ) : null}
+                    </div>
+                    <div className="-mx-5 -mt-1">
+                      <Thread messages={chat} pending={pending} onTask={onTask} />
+                    </div>
+                  </div>
+                ) : null}
+              </>
             ) : (
               <div className="space-y-3 px-5 pt-6">
                 <div className="h-3 w-32 animate-pulse rounded bg-zinc-100" />
@@ -463,7 +490,7 @@ export function Sidebar({
                 Continue chat ({chat.length})
               </button>
             ) : null}
-            <Composer placeholder={task ? "Ask about this task" : "Ask about your books"} onSend={ask} disabled={pending} />
+            <Composer placeholder={task ? "Ask about this task" : "Ask about your books"} onSend={ask} disabled={pendingKey !== null} />
           </div>
         </>
       )}
