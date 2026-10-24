@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Check, LoaderCircle } from "lucide-react";
 import { AGENT_SHORT } from "@/lib/agent-steps";
@@ -9,13 +9,13 @@ import { money } from "@/lib/format";
 import type { Choice, Decision } from "@/lib/decision";
 import { cn } from "@/lib/utils";
 import type { WorkspaceData } from "@/server/queries";
-import type { DecisionTurn } from "@/server/assistant";
+import type { BudgetChange, DecisionTurn } from "@/server/assistant";
 import { AgentAvatar } from "../status";
 import { doneMessage, submitDecision } from "./decision-card";
 import { ProofView, SplitBar, TONE_BG } from "./proof";
 
 /** One message in a decision conversation. Agent replies may carry the option the controller picked in words. */
-export type TalkTurn = { role: "user" | "assistant"; content: string; choiceId?: string | null; note?: string | null };
+export type TalkTurn = { role: "user" | "assistant"; content: string; choiceId?: string | null; note?: string | null; budget?: BudgetChange | null };
 
 function typing(t: EventTarget | null) {
   return t instanceof HTMLElement && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
@@ -57,18 +57,13 @@ export function DecisionThread({
   decision,
   turns,
   pending,
-  onSomethingElse,
   onDone,
-  footer,
 }: {
   w: WorkspaceData;
   decision: Decision;
   turns: TalkTurn[];
   pending: boolean;
-  /** Focus the chat box to say something that is not one of the suggestions. */
-  onSomethingElse: () => void;
   onDone: () => void;
-  footer?: ReactNode;
 }) {
   const [opener, setOpener] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -88,12 +83,16 @@ export function DecisionThread({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [w.item.id, decision.approvalId]);
 
-  const act = async (choice: Choice | null, note?: string) => {
+  const act = async (choice: Choice | null, note?: string, budget?: BudgetChange | null) => {
     if (busy || done) return;
     setBusy(choice?.id ?? "note");
     try {
-      await submitDecision(w, decision, choice, note);
-      setDone(doneMessage(decision, choice, w));
+      await submitDecision(w, decision, choice, note, budget);
+      setDone(
+        [doneMessage(decision, choice, w), budget ? "Budget Analyst sets " + budget.projectName + " to " + money(budget.monthlyCents) + " a month." : null]
+          .filter(Boolean)
+          .join(" "),
+      );
       onDone();
     } catch (e) {
       toast.error((e as Error).message);
@@ -176,36 +175,31 @@ export function DecisionThread({
                 ) : null}
               </button>
             ))}
-            {decision.custom ? (
-              <button type="button" onClick={onSomethingElse} className="justify-self-start rounded-full px-3 py-1.5 text-[12.5px] text-zinc-500 ring-1 ring-zinc-200 ring-inset hover:text-zinc-900">
-                Something else
-              </button>
-            ) : null}
           </div>
         ) : (
-          <div className="flex flex-wrap gap-1.5">
-            {decision.choices.map((c) => (
+          <div className="overflow-hidden rounded-xl bg-white ring-1 ring-zinc-200">
+            {decision.choices.map((c, i) => (
               <button
                 key={c.id}
                 type="button"
                 disabled={busy !== null}
                 onClick={() => act(c)}
-                title={c.hint}
-                className={cn(
-                  "inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium ring-1 ring-inset transition-colors disabled:opacity-60",
-                  c.primary ? "bg-zinc-900 text-white ring-zinc-900 hover:bg-zinc-800" : "bg-white text-zinc-800 ring-zinc-200 hover:ring-zinc-400",
-                )}
+                className="group flex w-full items-center gap-3 border-t border-zinc-100 px-3.5 py-2.5 text-left transition-colors first:border-t-0 hover:bg-zinc-50 disabled:opacity-60"
               >
-                {c.label}
-                {c.hint ? <span className="font-normal opacity-55">{c.hint}</span> : null}
-                {busy === c.id ? <LoaderCircle className="size-3.5 animate-spin opacity-70" /> : null}
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[13.5px] font-medium text-zinc-900">{c.label}</span>
+                  {c.hint ? <span className="block text-[12px] text-zinc-500">{c.hint[0].toUpperCase() + c.hint.slice(1)}</span> : null}
+                </span>
+                {c.primary && decision.choices.length > 1 ? <span className="rounded-full bg-accent px-2 py-0.5 text-[10.5px] font-medium text-brand-ink">Recommended</span> : null}
+                {busy === c.id ? (
+                  <LoaderCircle className="size-4 animate-spin text-zinc-400" />
+                ) : (
+                  <kbd className="grid h-5 min-w-5 place-items-center rounded-[5px] bg-zinc-100 px-1 font-mono text-[10.5px] text-zinc-500 ring-1 ring-zinc-200/80 transition-colors group-hover:bg-zinc-900 group-hover:text-white group-hover:ring-zinc-900">
+                    {i + 1}
+                  </kbd>
+                )}
               </button>
             ))}
-            {decision.custom ? (
-              <button type="button" onClick={onSomethingElse} className="inline-flex h-8 items-center rounded-full px-3 text-[13px] text-zinc-500 ring-1 ring-zinc-200 ring-inset hover:text-zinc-900">
-                Something else
-              </button>
-            ) : null}
           </div>
         )
       ) : null}
@@ -228,8 +222,12 @@ export function DecisionThread({
                       ? "Send your answer"
                       : "Send back with your note"
                 }
+                extras={[
+                  ...(t.choiceId && t.note ? ["Plus: " + t.note] : []),
+                  ...(t.budget ? ["Set " + t.budget.projectName + " budget to " + money(t.budget.monthlyCents) + " a month"] : []),
+                ]}
                 busy={busy !== null}
-                onConfirm={() => act(decision.choices.find((x) => x.id === t.choiceId) ?? null, t.choiceId ? undefined : (t.note ?? undefined))}
+                onConfirm={() => act(decision.choices.find((x) => x.id === t.choiceId) ?? null, t.note ?? undefined, t.budget)}
                 onCancel={() => setDismissed((d) => [...d, i])}
               />
             ) : null}
@@ -247,15 +245,33 @@ export function DecisionThread({
         </div>
       ) : null}
 
-      {footer ? <div className="text-[12.5px] text-zinc-500">{footer}</div> : null}
     </div>
   );
 }
 
-function ConfirmRow({ label, busy, onConfirm, onCancel }: { label: string; busy: boolean; onConfirm: () => void; onCancel: () => void }) {
+function ConfirmRow({
+  label,
+  extras,
+  busy,
+  onConfirm,
+  onCancel,
+}: {
+  label: string;
+  extras: string[];
+  busy: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
   return (
     <div className="animate-enter mt-2.5 flex items-center gap-1.5 rounded-xl bg-zinc-50 p-1.5 pl-3 ring-1 ring-zinc-200">
-      <span className="min-w-0 flex-1 truncate text-[12.5px] text-zinc-600">{label}</span>
+      <span className="min-w-0 flex-1 text-[12.5px] text-zinc-600">
+        <span className="block truncate">{label}</span>
+        {extras.map((x) => (
+          <span key={x} className="block text-zinc-500">
+            {x}
+          </span>
+        ))}
+      </span>
       <button type="button" onClick={onCancel} disabled={busy} className="h-7 rounded-lg px-2.5 text-[12.5px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900">
         Not yet
       </button>
